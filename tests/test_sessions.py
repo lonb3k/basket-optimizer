@@ -1,6 +1,7 @@
 """A session still in progress must not be read as a close."""
 import pandas as pd
 
+from basket import data
 from basket.data import completed_sessions
 
 BARS = pd.DataFrame({"Close": [18.38, 18.46, 20.48]}, index=pd.to_datetime(["2026-12-02", "2026-12-03", "2026-12-04"]))
@@ -19,3 +20,11 @@ def test_only_closed_sessions_are_kept():
 
 def test_empty_frame_passes_through():
     assert completed_sessions(pd.DataFrame(columns=["Close"])).empty
+
+
+def test_cboe_series_gets_the_close_it_is_missing(monkeypatch):
+    cboe = pd.Series([18.38, 18.46], index=pd.to_datetime(["2025-12-02", "2025-12-03"]), name="VIX")
+    yahoo = pd.DataFrame({"Close": [18.40, 21.67]}, index=pd.to_datetime(["2025-12-03", "2025-12-04"]))
+    monkeypatch.setattr(data.yf, "download", lambda *a, **k: yahoo)
+    out = data._add_latest_close(cboe, "VIX")
+    assert list(out) == [18.38, 18.46, 21.67] and out.name == "VIX"   # CBOE's own closes are kept
