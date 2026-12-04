@@ -20,12 +20,31 @@ def _flatten(df: pd.DataFrame) -> pd.DataFrame:
     return df.droplevel(1, axis=1) if isinstance(df.columns, pd.MultiIndex) else df
 
 
+SESSION_FINAL = "16:30"  # New York time: the VIX trades until 16:15 and Yahoo quotes it 15 minutes late
+
+
+def completed_sessions(df: pd.DataFrame, now: pd.Timestamp | None = None) -> pd.DataFrame:
+    """Drop the bar of a US session that has not closed yet. Yahoo serves it like any other day, and the
+    scheduled runs can start hours late, in the middle of the next session."""
+    if df.empty:
+        return df
+    now = now if now is not None else pd.Timestamp.now(tz="America/New_York")
+    last = now.tz_localize(None).normalize()
+    if now.strftime("%H:%M") < SESSION_FINAL:
+        last -= pd.Timedelta(days=1)
+    return df[df.index <= last]
+
+
+def _read_mirror(path: Path) -> pd.DataFrame:
+    return completed_sessions(pd.read_csv(path, index_col=0, parse_dates=True))
+
+
 def load_prices(tickers: list[str], start: str = "2010-01-01", offline: bool = False) -> pd.DataFrame:
     """Adjusted closes, one column per ticker. Cached per start date in data/prices_<start>.csv so a
     short request (the daily snapshot needs 2024+) never clobbers the long history."""
     path = DATA_DIR / f"prices_{start}.csv"
     if offline and path.exists():
-        cached = pd.read_csv(path, index_col=0, parse_dates=True)
+        cached = _read_mirror(path)
         have = [t for t in tickers if t in cached]
         return cached[have]
     try:
@@ -33,11 +52,12 @@ def load_prices(tickers: list[str], start: str = "2010-01-01", offline: bool = F
     except Exception:
         raw = pd.DataFrame()
     if raw.empty:
-        return pd.read_csv(path, index_col=0, parse_dates=True) if path.exists() else pd.DataFrame()
+        return _read_mirror(path) if path.exists() else pd.DataFrame()
     close = raw["Close"] if "Close" in raw else _flatten(raw)
     close = close.dropna(how="all")
     close.index = pd.to_datetime(close.index).tz_localize(None)
     close.index.name = "Date"
+    close = completed_sessions(close)
     close.to_csv(path)
     return close
 
@@ -98,7 +118,7 @@ def load_pit_prices(tickers: list[str], start: str = "2005-01-01", offline: bool
     from .universe import PIT_ADJ, PIT_CLOSE
 
     def cached():
-        return (pd.read_csv(PIT_CLOSE, index_col=0, parse_dates=True), pd.read_csv(PIT_ADJ, index_col=0, parse_dates=True))
+        return (_read_mirror(PIT_CLOSE), _read_mirror(PIT_ADJ))
 
     if offline and PIT_CLOSE.exists() and PIT_ADJ.exists():
         return cached()
@@ -114,6 +134,7 @@ def load_pit_prices(tickers: list[str], start: str = "2005-01-01", offline: bool
     for df in (close, adj):
         df.index = pd.to_datetime(df.index).tz_localize(None)
         df.index.name = "Date"
+    close, adj = completed_sessions(close), completed_sessions(adj)
     close.round(4).to_csv(PIT_CLOSE)
     adj.round(4).to_csv(PIT_ADJ)
     return close, adj
