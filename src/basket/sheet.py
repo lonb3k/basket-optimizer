@@ -74,13 +74,31 @@ def _fig(fig, chart_id: str, title: str | None = None) -> dict:
     return {"id": chart_id, "title": title or fig.layout.title.text, "figure": d}
 
 
-def _recent(s, years: int = CHART_YEARS, max_points: int = MAX_POINTS):
-    cutoff = pd.Timestamp.today().normalize() - pd.DateOffset(years=years)
-    s = s[s.index >= cutoff]
+def _window(s, years: int = CHART_YEARS):
+    return s[s.index >= pd.Timestamp.today().normalize() - pd.DateOffset(years=years)]
+
+
+def _thin(s, max_points: int = MAX_POINTS):
     if len(s) > max_points:
         step = math.ceil(len(s) / max_points)
         s = s.iloc[list(range(len(s) - 1, -1, -step))[::-1]]
     return s
+
+
+def _recent(s, years: int = CHART_YEARS, max_points: int = MAX_POINTS):
+    """For levels only. Returns must be compounded on every day first: use _thin_lines on the finished figure."""
+    return _thin(_window(s, years), max_points)
+
+
+def _thin_lines(fig, max_points: int = MAX_POINTS, keep_lows: bool = False):
+    """Thin the lines of a finished figure; keep_lows makes each kept point the lowest since the previous one (drawdowns)."""
+    for t in fig.data:
+        y = pd.Series(np.asarray(t.y, dtype=float), index=pd.DatetimeIndex(t.x))
+        if keep_lows and len(y) > max_points:
+            y = y.rolling(math.ceil(len(y) / max_points), min_periods=1).min()
+        y = _thin(y, max_points)
+        t.x, t.y = y.index, y.to_numpy()
+    return fig
 
 
 def _pct_rank(s: pd.Series, lookback: int | None = None) -> float:
@@ -268,8 +286,9 @@ def build_sheet(offline: bool = False, top_n: int = 50, **overrides) -> dict:
 
     # ---------- charts ----------
     allr = pd.concat([rets, bench], axis=1)
-    chart_list.append(_fig(charts.cumulative(_recent(allr, years=p["years"]), "Growth of 1, log scale (net of costs)"), "growth"))
-    chart_list.append(_fig(charts.drawdowns(_recent(allr, years=p["years"]), "Drawdowns"), "drawdowns"))
+    allr = _window(allr, years=p["years"])
+    chart_list.append(_fig(_thin_lines(charts.cumulative(allr, "Growth of 1, log scale (net of costs)")), "growth"))
+    chart_list.append(_fig(_thin_lines(charts.drawdowns(allr, "Drawdowns"), keep_lows=True), "drawdowns"))
     chart_list.append(_fig(charts.sharpe_before_after(vt_tbl), "sharpe_vt"))
     chart_list.append(_fig(charts.leverage_path(_recent(overlays[scheme], years=p["years"]), f"{scheme}: leverage set by the vol target"), "leverage"))
     chart_list.append(_fig(charts.weights_bar(wt, rc, f"{scheme}: weight vs share of risk"), "weights"))
